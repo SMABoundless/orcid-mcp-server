@@ -6,12 +6,12 @@
     "url": "https://github.com/SMABoundless/orcid-mcp-server.git",
     "source": "github"
   },
-  "version": "1.0.0",
+  "version": "1.0.1",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "orcid-mcp-server",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
