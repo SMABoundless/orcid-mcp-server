@@ -6,26 +6,26 @@
     "url": "https://github.com/SMABoundless/orcid-mcp-server.git",
     "source": "github"
   },
-  "version": "1.0.1",
+  "version": "1.0.2",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "orcid-mcp-server",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
-          "description": "ORCID API client ID from https://orcid.org/developer-tools",
-          "isRequired": true,
+          "description": "Optional. ORCID public API client ID from https://orcid.org/developer-tools; raises the daily allowance",
+          "isRequired": false,
           "isSecret": true,
           "name": "ORCID_CLIENT_ID"
         },
         {
-          "description": "ORCID API client secret",
-          "isRequired": true,
+          "description": "Optional. ORCID public API client secret; needed together with the client ID",
+          "isRequired": false,
           "isSecret": true,
           "name": "ORCID_CLIENT_SECRET"
         }
