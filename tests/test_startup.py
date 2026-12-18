@@ -15,11 +15,13 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXPECTED_TOOLS = ['orcid_export_bibtex', 'orcid_export_ris', 'orcid_read_record', 'orcid_read_works', 'orcid_search']
 COMMANDS = [['server.py'], ['-c', 'from orcid_mcp_server import main; main()']]
-ENV = {'ORCID_CLIENT_ID': 'test', 'ORCID_CLIENT_SECRET': 'test'}
+# With credentials set, and with none: the server needs none to start
+ENVS = [{'ORCID_CLIENT_ID': 'test', 'ORCID_CLIENT_SECRET': 'test'}, {}]
 
 
-def list_tools(command):
-    env = dict(os.environ, **ENV)
+def list_tools(command, credentials):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('ORCID_')}
+    env.update(credentials)
     env["PYTHONPATH"] = str(ROOT / "src")
     proc = subprocess.Popen(
         [sys.executable, *command],
@@ -76,8 +78,9 @@ def list_tools(command):
 class StartupTest(unittest.TestCase):
     def test_lists_its_tools(self):
         for command in COMMANDS:
-            with self.subTest(command=command):
-                self.assertEqual(list_tools(command), EXPECTED_TOOLS)
+            for credentials in ENVS:
+                with self.subTest(command=command, credentials=sorted(credentials)):
+                    self.assertEqual(list_tools(command, credentials), EXPECTED_TOOLS)
 
 
 if __name__ == "__main__":

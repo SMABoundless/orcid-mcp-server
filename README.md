@@ -16,11 +16,7 @@ Built with [FastMCP](https://github.com/modelcontextprotocol/python-sdk) and the
 
 ## Setup
 
-### 1. Get ORCID API credentials
-
-Register for free public API credentials at [ORCID Developer Tools](https://info.orcid.org/documentation/integration-guide/registering-a-public-api-client/).
-
-### 2. Install
+### 1. Install
 
 ```bash
 cd orcid-mcp-server
@@ -29,16 +25,7 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 3. Configure environment
-
-Copy the example env file and add your credentials:
-
-```bash
-cp .env.example .env
-# Edit .env with your ORCID_CLIENT_ID and ORCID_CLIENT_SECRET
-```
-
-### 4. Add to Claude Desktop
+### 2. Add to Claude Desktop
 
 Add this to your `claude_desktop_config.json`:
 
@@ -47,11 +34,7 @@ Add this to your `claude_desktop_config.json`:
   "mcpServers": {
     "orcid-mcp": {
       "command": "/path/to/orcid-mcp-server/venv/bin/python",
-      "args": ["/path/to/orcid-mcp-server/server.py"],
-      "env": {
-        "ORCID_CLIENT_ID": "your-client-id",
-        "ORCID_CLIENT_SECRET": "your-client-secret"
-      }
+      "args": ["/path/to/orcid-mcp-server/server.py"]
     }
   }
 }
@@ -62,10 +45,33 @@ Or if using Claude Code CLI:
 ```bash
 claude mcp add orcid-mcp \
   /path/to/orcid-mcp-server/venv/bin/python \
-  /path/to/orcid-mcp-server/server.py \
-  -e ORCID_CLIENT_ID=your-client-id \
-  -e ORCID_CLIENT_SECRET=your-client-secret
+  /path/to/orcid-mcp-server/server.py
 ```
+
+### 3. Optional: ORCID API credentials
+
+The server works without credentials: ORCID's Public API allows 25,000 reads a day without them. Free public API credentials raise that to 100,000 a day. Register for them at [ORCID Developer Tools](https://info.orcid.org/documentation/integration-guide/registering-a-public-api-client/), then give both to the server as environment variables:
+
+```json
+"env": {
+  "ORCID_CLIENT_ID": "your-client-id",
+  "ORCID_CLIENT_SECRET": "your-client-secret"
+}
+```
+
+With Claude Code CLI, add `-e ORCID_CLIENT_ID=your-client-id -e ORCID_CLIENT_SECRET=your-client-secret` to the command above.
+
+Both are needed; one alone is not used. If ORCID does not accept them, the server logs a warning and carries on without credentials.
+
+## Searching
+
+| `search_type` | What it matches |
+|------|-------------|
+| `name` (default) | Every word must be in the researcher's name, in any order: "Laurel Haak" and "Haak, Laurel" find the same person. An ORCID iD finds that record. |
+| `affiliation` | The organization name as a phrase, such as "Northwestern University" |
+| `keyword` | A keyword researchers gave on their record, as a phrase |
+| `doi` | Records that list the work with this DOI |
+| `advanced` | A [Solr query](https://info.orcid.org/documentation/api-tutorials/api-tutorial-searching-the-orcid-registry/) sent as written, such as `family-name:Einstein AND keyword:Relativity` |
 
 ## Usage examples
 

@@ -10,6 +10,8 @@ ORCID Public API v3.0 docs:
 """
 
 import os
+import re
+import sys
 from typing import Optional
 try:
     # mcp 2.x renamed FastMCP to MCPServer
@@ -21,8 +23,10 @@ import httpx
 
 # ── Configuration ──────────────────────────────────────────────────────────
 
-CLIENT_ID = os.environ.get("ORCID_CLIENT_ID", "")
-CLIENT_SECRET = os.environ.get("ORCID_CLIENT_SECRET", "")
+# Credentials are optional. ORCID's Public API answers without them (25,000
+# reads a day); a free public API client raises that to 100,000 a day.
+CLIENT_ID = os.environ.get("ORCID_CLIENT_ID", "").strip()
+CLIENT_SECRET = os.environ.get("ORCID_CLIENT_SECRET", "").strip()
 BASE_URL = "https://pub.orcid.org/v3.0"
 TOKEN_URL = "https://orcid.org/oauth/token"
 
@@ -31,44 +35,130 @@ mcp = FastMCP("ORCID")
 # ── Token management ──────────────────────────────────────────────────────
 
 _access_token: str = ""
+# True once ORCID has refused the credentials, so they are not tried again on every request
+_token_refused: bool = False
+
+
+def _warn(message: str) -> None:
+    """Log to stderr; stdout carries the MCP protocol."""
+    print(f"Warning: {message}", file=sys.stderr)
 
 
 async def _get_token() -> str:
-    """Obtain a /read-public access token via client credentials."""
-    global _access_token
+    """
+    The /read-public access token for the credentials, or "" when none are
+    set, ORCID refused them, or the token service could not be reached.
+    """
+    global _access_token, _token_refused
     if _access_token:
         return _access_token
+    if not (CLIENT_ID and CLIENT_SECRET) or _token_refused:
+        return ""
 
-    async with httpx.AsyncClient(timeout=15) as client:
-        resp = await client.post(
-            TOKEN_URL,
-            data={
-                "client_id": CLIENT_ID,
-                "client_secret": CLIENT_SECRET,
-                "grant_type": "client_credentials",
-                "scope": "/read-public",
-            },
-            headers={"Accept": "application/json"},
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.post(
+                TOKEN_URL,
+                data={
+                    "client_id": CLIENT_ID,
+                    "client_secret": CLIENT_SECRET,
+                    "grant_type": "client_credentials",
+                    "scope": "/read-public",
+                },
+                headers={"Accept": "application/json"},
+            )
+        token = resp.json().get("access_token") if resp.status_code == 200 else None
+        if isinstance(token, str) and token:
+            _access_token = token
+            return _access_token
+        _token_refused = True
+        _warn(
+            f"ORCID did not accept ORCID_CLIENT_ID and ORCID_CLIENT_SECRET (HTTP {resp.status_code}). "
+            "Requests go without credentials, which ORCID allows."
         )
-        resp.raise_for_status()
-        _access_token = resp.json()["access_token"]
-        return _access_token
+    except (httpx.HTTPError, ValueError, AttributeError) as e:
+        # The token service being unreachable should not stop a read that needs no token
+        _warn(f"could not get an ORCID token ({e}). This request goes without credentials.")
+    return ""
 
 
 async def _get(url: str, params: dict = None) -> dict:
-    """Make an authenticated GET request to the ORCID API."""
+    """GET from the ORCID API, with a token when credentials are set."""
+    global _access_token, _token_refused
     token = await _get_token()
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     async with httpx.AsyncClient(timeout=30) as client:
-        resp = await client.get(
-            url,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/json",
-            },
-            params=params or {},
-        )
+        resp = await client.get(url, headers=headers, params=params or {})
+        if resp.status_code == 401 and token:
+            # A token ORCID has stopped accepting: ask once more without it
+            _access_token = ""
+            _token_refused = True
+            _warn("ORCID no longer accepts the token. Requests go without credentials, which ORCID allows.")
+            del headers["Authorization"]
+            resp = await client.get(url, headers=headers, params=params or {})
         resp.raise_for_status()
         return resp.json()
+
+
+# ── Search queries ─────────────────────────────────────────────────────────
+#
+# ORCID's search is Solr. A field name applies only to the word straight after
+# it, so `given-and-family-names:Laurel Haak` looks for Laurel in the name and
+# Haak anywhere in the record, and `affiliation-org-name:Northwestern
+# University` matches every record with "university" in it. So the words of a
+# name are grouped, and organisation names and keywords are sent as phrases.
+
+_SOLR_SPECIAL = re.compile(r'[+\-!(){}\[\]^"~*?:\\/]|&&|\|\|')
+_ORCID_ID = re.compile(
+    r"^(?:https?://)?(?:orcid\.org/)?(\d{4})-?(\d{4})-?(\d{4})-?(\d{3}[\dXx])/?$"
+)
+
+
+def _escape_word(word: str) -> str:
+    """A word as Solr takes it: its special characters escaped."""
+    return _SOLR_SPECIAL.sub(lambda m: "\\" + m.group(0), word)
+
+
+def _phrase(value: str) -> str:
+    """Text as one Solr phrase."""
+    return '"' + re.sub(r'([\\"])', r"\\\1", " ".join(value.split())) + '"'
+
+
+def _name_words(value: str) -> list:
+    """The words of a name: "Haak, Laurel L." gives Haak, Laurel, L."""
+    words = [w.rstrip(".") for w in re.split(r"[\s,;]+", value)]
+    # AND, OR and NOT are words in a name, not operators
+    return [w.lower() if w in ("AND", "OR", "NOT") else w for w in words if w]
+
+
+def _build_query(query: str, search_type: str = "name") -> str:
+    """The Solr query for a search; "" when there is nothing to search for."""
+    q = query.strip()
+    if not q:
+        return ""
+    if search_type == "advanced":
+        return q
+    if search_type == "affiliation":
+        return f"affiliation-org-name:{_phrase(q)}"
+    if search_type == "keyword":
+        return f"keyword:{_phrase(q)}"
+    if search_type == "doi":
+        return f"doi-self:{_phrase(q)}"
+
+    # A name. An ORCID iD typed here finds that record.
+    orcid = _ORCID_ID.match(q)
+    if orcid:
+        return "orcid:" + "-".join(orcid.groups()).upper()
+    words = _name_words(q)
+    if not words:
+        return ""
+    # Every word must be in the name, in any order, so "Haak, Laurel" finds
+    # Laurel Haak. The name people publish under and their other names are
+    # searched too: a middle initial is often only there.
+    group = "(" + " AND ".join(_escape_word(w) for w in words) + ")"
+    return f"given-and-family-names:{group} OR credit-name:{group} OR other-names:{group}"
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────
@@ -236,22 +326,17 @@ async def orcid_search(
     Args:
         query: Search terms (name, keyword, affiliation, DOI, ORCID iD)
         search_type: One of: name, affiliation, keyword, doi, advanced
-                     - name: searches by researcher name
-                     - affiliation: searches by institution/organization name
-                     - keyword: searches researcher keywords/biography
+                     - name: a researcher's name, in any order ("Laurel Haak" or "Haak, Laurel");
+                       every word must be in the name. An ORCID iD finds that record.
+                     - affiliation: an institution/organization name, matched as a phrase
+                     - keyword: a keyword researchers gave on their record, matched as a phrase
                      - doi: finds the ORCID record linked to a specific DOI
                      - advanced: pass raw Solr query (e.g. "family-name:Einstein AND keyword:Relativity")
         count: Number of results (max 100, default 25)
     """
-    query_map = {
-        "name": lambda q: f"given-and-family-names:{q}",
-        "affiliation": lambda q: f"affiliation-org-name:{q}",
-        "keyword": lambda q: f"keyword:{q}",
-        "doi": lambda q: f'doi-self:"{q}"',
-        "advanced": lambda q: q,
-    }
-    builder = query_map.get(search_type, query_map["name"])
-    solr_query = builder(query)
+    solr_query = _build_query(query, search_type)
+    if not solr_query:
+        return "Nothing to search for: the query is empty."
 
     try:
         data = await _get(
