@@ -11,8 +11,8 @@ Built with [FastMCP](https://github.com/modelcontextprotocol/python-sdk) and the
 | `orcid_search` | Search for researchers by name, affiliation, keyword, DOI, or advanced Solr query |
 | `orcid_read_record` | Read a researcher's full profile (bio, employment, education, keywords) |
 | `orcid_read_works` | Get publications from a researcher's ORCID record |
-| `orcid_export_ris` | Export retrieved works as RIS (for Zotero, EndNote, etc.) |
-| `orcid_export_bibtex` | Export retrieved works as BibTeX |
+| `orcid_export_ris` | Export retrieved works, with their authors, as RIS (for Zotero, EndNote, etc.) |
+| `orcid_export_bibtex` | Export retrieved works, with their authors, as BibTeX |
 
 ## Setup
 

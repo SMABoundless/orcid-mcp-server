@@ -9,9 +9,11 @@ ORCID Public API v3.0 docs:
   https://github.com/ORCID/ORCID-Source/blob/main/orcid-api-web/README.md
 """
 
+import html
 import os
 import re
 import sys
+import unicodedata
 from typing import Optional
 try:
     # mcp 2.x renamed FastMCP to MCPServer
@@ -222,13 +224,182 @@ def _format_work(i: int, work_summary: dict) -> str:
     return line
 
 
+# ── Export ────────────────────────────────────────────────────────────────
+
+_TAG = re.compile(r"</?(?:i|b|u|em|strong|sub|sup|scp|italic|bold|span|p|br)(?:\s[^<>]*)?/?>", re.IGNORECASE)
+
+
+def _plain_text(value) -> str:
+    """One line of plain text: no tags, no entities, no line breaks.
+
+    RIS is read line by line, so a line break inside a value corrupts the record.
+    """
+    # Twice, because some records hold "&amp;amp;"
+    text = html.unescape(html.unescape(str(value or "")))
+    return " ".join(_TAG.sub("", text).split())
+
+
+# Words that mark a group. Whole words only: "Studyvin" is a person.
+_GROUP_WORDS = re.compile(
+    r"(?<!\w)(?:groups?|consorti(?:um|a)|collaborat(?:ions?|ives?)|investigators|network|committee|council"
+    r"|teams?|task ?force|working party|initiative|alliance|societ(?:y|ies)|association|foundation|federation"
+    r"|organi[sz]ations?|commission|agency|ministry|department|division|institut(?:e|es|ion)?|universit(?:y|ies)"
+    r"|hospitals?|cent(?:er|re|ers|res)|program(?:me)?|project|registry|library|libraries|research|declaration"
+    r"|inc|ltd|llc|gmbh)(?!\w)|[&@]|\d{2}|\)$",
+    re.IGNORECASE,
+)
+# "Declaration on Open Research": no person's name has these words in lower case
+_GROUP_LINK = re.compile(r"\s(?:of|on|for|the|and|in)\s")
+_SUFFIX = re.compile(r"(.+ .+?),? (Jr\.?|Sr\.?|2nd|3rd|4th|II|III|IV)")
+# Words that belong to a surname: "van Gogh", "de la Cruz". In capitals only those
+# that are not also given names ("Al", "Van")
+_PARTICLES = {
+    "van", "von", "der", "den", "de", "del", "della", "di", "da", "das", "do", "dos", "du", "la", "le",
+    "ter", "ten", "bin", "ibn", "al", "el", "y", "De", "Del", "Della", "Dos",
+}
+
+
+def _is_initials(word: str) -> bool:
+    """"P", "PT" or "P.-T.", but not "FENNER"."""
+    letters = re.sub(r"[.\-]", "", word)
+    return letters.isalpha() and letters.isupper() and len(letters) <= 3
+
+
+def _name_parts(name: str) -> tuple:
+    """(family, given, suffix) of a name as people type it into ORCID.
+
+    ORCID keeps an author as one piece of text, in any order: "Laurel L. Haak",
+    "Haak, Laurel L." and "Haak LL" all occur. The whole name of a group, or of
+    a person with a single name, is the family part.
+    """
+    name = _plain_text(name)
+    if _GROUP_WORDS.search(name) or _GROUP_LINK.search(name):
+        return name, "", ""
+    suffix = ""
+    match = _SUFFIX.fullmatch(name)
+    if match:
+        name, suffix = match.groups()
+    if "," in name:
+        family, given, *rest = [part.strip() for part in name.split(",")]
+        if family and given:
+            return family, given, suffix or " ".join(r for r in rest if r)
+        return family or given, "", ""
+
+    words = name.split()
+    if len(words) < 2:
+        return name, "", ""
+    # "Groth P" is family name first; in "J. K. LEE" the initials already came first
+    if _is_initials(words[-1]) and not _is_initials(words[0]):
+        return " ".join(words[:-1]), words[-1], suffix
+    # The family name is the last word and any particles before it. A judgement:
+    # it is wrong for a family name of two words ("García Lorca").
+    at = len(words) - 1
+    while at > 1 and words[at - 1] in _PARTICLES:
+        at -= 1
+    return " ".join(words[at:]), " ".join(words[:at]), suffix
+
+
+def _contributors(work: dict) -> tuple:
+    """(authors, editors) of a full work, each name once and in order.
+
+    Most records give no role. A person can be listed once for each role.
+    """
+    authors, editors = [], []
+    for person in (work.get("contributors") or {}).get("contributor") or []:
+        name = _plain_text((person.get("credit-name") or {}).get("value"))
+        role = (person.get("contributor-attributes") or {}).get("contributor-role") or ""
+        names = editors if role.lower() == "editor" else authors
+        if name and name not in names:
+            names.append(name)
+    return authors, editors
+
+
+def _is_et_al(name: str) -> bool:
+    return re.fullmatch(r"et\.? al\.?", name, re.IGNORECASE) is not None
+
+
+def _ris_name(name: str) -> str:
+    """"Last, First, Suffix", the order RIS asks for."""
+    return ", ".join(part for part in _name_parts(name) if part)
+
+
+_BIBTEX_ESCAPES = {
+    "\\": r"\textbackslash{}",
+    "{": r"\{",
+    "}": r"\}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+
+
+def _bibtex_escape(text: str) -> str:
+    return "".join(_BIBTEX_ESCAPES.get(c, c) for c in text)
+
+
+def _bibtex_name(name: str) -> str:
+    """"Last, Suffix, First", the order BibTeX asks for.
+
+    A group is braced; BibTeX would otherwise split its name into first and
+    last names, and into two authors at any "and".
+    """
+    if _is_et_al(name):
+        return "others"  # BibTeX's own word for "et al."
+    family, given, suffix = _name_parts(name)
+    if not given:
+        text = _bibtex_escape(family)
+        return f"{{{text}}}" if re.search(r"[\s,]", family) else text
+    escaped = [_bibtex_escape(part) for part in (family, suffix, given) if part]
+    return ", ".join(f"{{{p}}}" if re.search(r"\sand\s", p, re.IGNORECASE) else p for p in escaped)
+
+
+# Letters that do not decompose into a plain letter and an accent
+_ASCII_LETTERS = str.maketrans({
+    "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ø": "o", "Ø": "O",
+    "ł": "l", "Ł": "L", "đ": "d", "Đ": "D", "ð": "d", "Ð": "D", "þ": "th", "Þ": "Th", "ı": "i",
+})
+_KEY_STOP_WORDS = {"a", "an", "the", "of", "on", "in", "for", "and", "to", "with", "from", "by", "at"}
+
+
+def _ascii_letters(text: str) -> str:
+    """The plain letters and digits of a text, for a citation key."""
+    decomposed = unicodedata.normalize("NFKD", text.translate(_ASCII_LETTERS))
+    return re.sub(r"[^A-Za-z0-9]", "", decomposed)
+
+
+def _bibtex_key(names: list, year: str, title: str, used: set) -> str:
+    """"Haak2012ORCID": first author, year and first main word of the title.
+
+    A repeat gets a, b, c, because reference managers drop repeated keys.
+    `used` holds the keys already given in this export, in lower case.
+    """
+    family = _ascii_letters(_name_parts(names[0])[0])[:40] if names else ""
+    words = [_ascii_letters(w) for w in re.split(r"[\s\-‐–—/:]+", title)]
+    word = next((w for w in words if w and w.lower() not in _KEY_STOP_WORDS), "")[:30]
+    base = f"{family or 'orcid'}{year or 'nd'}{word[:1].upper()}{word[1:]}"
+    key, n = base, 0
+    while key.lower() in used:
+        # a to z, then aa, ab and so on
+        suffix, i = "", n
+        while i >= 0:
+            suffix = chr(ord("a") + i % 26) + suffix
+            i = i // 26 - 1
+        key, n = base + suffix, n + 1
+    used.add(key.lower())
+    return key
+
+
 def _work_to_ris(work_summary: dict) -> str:
-    """Convert an ORCID work summary to RIS format."""
+    """Convert an ORCID work to RIS format. Only a full work has its authors."""
     title_obj = work_summary.get("title", {})
     title = ""
     if title_obj:
         title_val = title_obj.get("title", {})
-        title = title_val.get("value", "") if isinstance(title_val, dict) else str(title_val)
+        title = _plain_text(title_val.get("value", "") if isinstance(title_val, dict) else title_val)
 
     work_type = work_summary.get("type", "")
     ris_type = "JOUR" if "journal" in work_type.lower() else "GEN"
@@ -241,19 +412,22 @@ def _work_to_ris(work_summary: dict) -> str:
     journal = work_summary.get("journal-title")
     journal_name = ""
     if journal:
-        journal_name = journal.get("value", "") if isinstance(journal, dict) else str(journal)
+        journal_name = _plain_text(journal.get("value", "") if isinstance(journal, dict) else journal)
 
     ext_ids = work_summary.get("external-ids", {})
     ext_id_list = ext_ids.get("external-id", []) if ext_ids else []
     doi = ""
     for eid in ext_id_list:
         if eid.get("external-id-type") == "doi":
-            doi = eid.get("external-id-value", "")
+            doi = _plain_text(eid.get("external-id-value"))
             break
 
     lines = [f"TY  - {ris_type}"]
     if title:
         lines.append(f"TI  - {title}")
+    authors, editors = _contributors(work_summary)
+    for tag, names in (("AU", authors), ("A2", editors)):
+        lines.extend(f"{tag}  - {_ris_name(n)}" for n in names if not _is_et_al(n))
     if journal_name:
         lines.append(f"JO  - {journal_name}")
     if year:
@@ -264,13 +438,17 @@ def _work_to_ris(work_summary: dict) -> str:
     return "\n".join(lines)
 
 
-def _work_to_bibtex(work_summary: dict) -> str:
-    """Convert an ORCID work summary to BibTeX format."""
+def _work_to_bibtex(work_summary: dict, used_keys: set = None) -> str:
+    """Convert an ORCID work to BibTeX format. Only a full work has its authors.
+
+    Pass the same `used_keys` set for every work in an export, so that no two
+    entries share a citation key.
+    """
     title_obj = work_summary.get("title", {})
     title = ""
     if title_obj:
         title_val = title_obj.get("title", {})
-        title = title_val.get("value", "") if isinstance(title_val, dict) else str(title_val)
+        title = _plain_text(title_val.get("value", "") if isinstance(title_val, dict) else title_val)
 
     work_type = work_summary.get("type", "")
     bib_type = "article" if "journal" in work_type.lower() else "misc"
@@ -283,22 +461,26 @@ def _work_to_bibtex(work_summary: dict) -> str:
     journal = work_summary.get("journal-title")
     journal_name = ""
     if journal:
-        journal_name = journal.get("value", "") if isinstance(journal, dict) else str(journal)
+        journal_name = _plain_text(journal.get("value", "") if isinstance(journal, dict) else journal)
 
     ext_ids = work_summary.get("external-ids", {})
     ext_id_list = ext_ids.get("external-id", []) if ext_ids else []
     doi = ""
     for eid in ext_id_list:
         if eid.get("external-id-type") == "doi":
-            doi = eid.get("external-id-value", "")
+            doi = _plain_text(eid.get("external-id-value"))
             break
 
-    key = f"orcid{year or 'nd'}"
+    authors, editors = _contributors(work_summary)
+    key = _bibtex_key(authors or editors, year, title, set() if used_keys is None else used_keys)
     lines = [f"@{bib_type}{{{key},"]
     if title:
-        lines.append(f"  title = {{{title}}},")
+        lines.append(f"  title = {{{_bibtex_escape(title)}}},")
+    for field, names in (("author", authors), ("editor", editors)):
+        if names:
+            lines.append(f"  {field} = {{{' and '.join(_bibtex_name(n) for n in names)}}},")
     if journal_name:
-        lines.append(f"  journal = {{{journal_name}}},")
+        lines.append(f"  journal = {{{_bibtex_escape(journal_name)}}},")
     if year:
         lines.append(f"  year = {{{year}}},")
     if doi:
@@ -310,6 +492,47 @@ def _work_to_bibtex(work_summary: dict) -> str:
 # ── Store last works results for export ──────────────────────────────────
 
 _last_works: list = []
+_last_orcid_id: str = ""
+
+# ORCID returns at most this many full works for one request
+_WORKS_PER_REQUEST = 100
+
+
+async def _add_contributors(orcid_id: str, works: list) -> str:
+    """
+    Add the authors to works that lack them, in place, and return a note for
+    the reader: "" when every work has authors.
+
+    ORCID's list of works has no authors; only the full works do. They are
+    kept, so a second export of the same works sends no request.
+    """
+    missing = [w for w in works if "contributors" not in w and w.get("put-code")]
+    failure = ""
+    for start in range(0, len(missing), _WORKS_PER_REQUEST):
+        batch = missing[start:start + _WORKS_PER_REQUEST]
+        codes = ",".join(str(w["put-code"]) for w in batch)
+        try:
+            data = await _get(f"{BASE_URL}/{orcid_id}/works/{codes}")
+            full = {e["work"].get("put-code"): e["work"] for e in data.get("bulk") or [] if e.get("work")}
+        except httpx.HTTPStatusError as e:
+            failure = f"HTTP {e.response.status_code}"
+            break
+        except (httpx.HTTPError, ValueError) as e:
+            failure = str(e) or type(e).__name__
+            break
+        for work in batch:
+            if work["put-code"] in full:
+                work["contributors"] = full[work["put-code"]].get("contributors")
+
+    without = sum(1 for w in works if not any(_contributors(w)))
+    if failure:
+        return (
+            f"Note: ORCID did not return the authors ({failure}), so {without} of these records have none. "
+            "Export again to retry."
+        )
+    if without:
+        return f"Note: {without} of these records have no authors, because the ORCID record lists none for them."
+    return ""
 
 
 # ── Tools ─────────────────────────────────────────────────────────────────
@@ -517,13 +740,15 @@ async def orcid_read_works(
         orcid_id: The ORCID iD (e.g. "0000-0002-1825-0097")
         count: Maximum number of works to return (default 25)
     """
-    global _last_works
+    global _last_works, _last_orcid_id
+    # If this request fails, an export must not return the previous works
+    _last_works = []
+    _last_orcid_id = orcid_id
     try:
         data = await _get(f"{BASE_URL}/{orcid_id}/works")
         groups = data.get("group", [])
 
         if not groups:
-            _last_works = []
             return f"No works found for ORCID {orcid_id}"
 
         # Each group has work-summary entries; take the first summary per group
@@ -555,9 +780,10 @@ async def orcid_export_ris() -> str:
     """
     if not _last_works:
         return "No works to export. Run orcid_read_works first."
-    records = [_work_to_ris(w) for w in _last_works]
-    count = len(records)
-    return f"RIS Export ({count} records) — Save as .ris and import into Zotero:\n\n" + "\n\n".join(records)
+    works = _last_works
+    note = await _add_contributors(_last_orcid_id, works)
+    header = f"RIS Export ({len(works)} records) — Save as .ris and import into Zotero:"
+    return "\n\n".join([header, *([note] if note else []), *(_work_to_ris(w) for w in works)])
 
 
 @mcp.tool()
@@ -567,9 +793,11 @@ async def orcid_export_bibtex() -> str:
     """
     if not _last_works:
         return "No works to export. Run orcid_read_works first."
-    records = [_work_to_bibtex(w) for w in _last_works]
-    count = len(records)
-    return f"BibTeX Export ({count} records):\n\n" + "\n\n".join(records)
+    works = _last_works
+    note = await _add_contributors(_last_orcid_id, works)
+    header = f"BibTeX Export ({len(works)} records):"
+    used_keys: set = set()
+    return "\n\n".join([header, *([note] if note else []), *(_work_to_bibtex(w, used_keys) for w in works)])
 
 
 # ── Run ────────────────────────────────────────────────────────────────────
