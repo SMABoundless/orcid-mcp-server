@@ -77,6 +77,50 @@ class NameTest(unittest.TestCase):
                 self.assertEqual(ris(item, "AU"), [ris_name])
                 self.assertEqual(bibtex(item, "author"), bibtex_name)
 
+    def test_capitals_are_initials_or_a_family_name(self):
+        for typed, ris_name in (
+            # Initials, as PubMed writes them
+            ("Haak LL", "Haak, LL"), ("Wolfe LA", "Wolfe, LA"), ("Horst MA", "Horst, MA"), ("Kneyber MCJ", "Kneyber, MCJ"),
+            ("Sartre J-P", "Sartre, J-P"), ("Hari Prasad H R", "Hari Prasad, H R"), ("Vivek R. S.", "Vivek, R. S."),
+            # A family name in capitals
+            ("Ilhak LEE", "LEE, Ilhak"), ("Dae Kyun KIM", "KIM, Dae Kyun"), ("Youn-suck KOH", "KOH, Youn-suck"),
+            ("WEN-YU HU", "HU, WEN-YU"), ("CHIN-HUNG SUN", "SUN, CHIN-HUNG"), ("SMITH J", "SMITH, J"),
+        ):
+            with self.subTest(typed=typed):
+                self.assertEqual(ris(work(people=[typed]), "AU"), [ris_name])
+
+    def test_a_capital_does_not_make_a_particle_of_a_name(self):
+        for typed, ris_name in (
+            # Particles in capitals
+            ("Miriam Di Nunzio", "Di Nunzio, Miriam"), ("Toon Van Gorp", "Van Gorp, Toon"), ("Aziza Al Rawahi", "Al Rawahi, Aziza"),
+            ("Chris Van den Haute", "Van den Haute, Chris"), ("PAULA DE LA FUENTE", "DE LA FUENTE, PAULA"),
+            # Names that only look like particles
+            ("Pham Van Quyet", "Quyet, Pham Van"), ("Hung Van Nguyen", "Nguyen, Hung Van"), ("Nguyễn Văn An", "An, Nguyễn Văn"),
+            ("Dong Bin Lee", "Lee, Dong Bin"), ("Jong Do Seo", "Seo, Jong Do"), ("Van Morrison", "Morrison, Van"),
+            ("Talha bin Sarwar", "bin Sarwar, Talha"),
+            # Two family names joined
+            ("José Ortega y Gasset", "Ortega y Gasset, José"), ("Ana Mara de Oliveira e Silva", "de Oliveira e Silva, Ana Mara"),
+            ("Ralph E Horne", "Horne, Ralph E"),
+        ):
+            with self.subTest(typed=typed):
+                self.assertEqual(ris(work(people=[typed]), "AU"), [ris_name])
+
+    def test_people_are_not_taken_for_groups(self):
+        for typed, ris_name, bibtex_name in (
+            ("Jan in 't Veld", "Veld, Jan in 't", "Veld, Jan in 't"),
+            ("Phan The Duy", "Duy, Phan The", "Duy, Phan The"),
+            ("on behalf of the COACT group", "on behalf of the COACT group", "{on behalf of the COACT group}"),
+            ("Undiagnosed Diseases Network", "Undiagnosed Diseases Network", "{Undiagnosed Diseases Network}"),
+            ("Women in Science Collaborators", "Women in Science Collaborators", "{Women in Science Collaborators}"),
+            # A suffix where BibTeX puts it, and initials after a second comma
+            ("Jack, Jr., Clifford", "Jack, Clifford, Jr.", "Jack, Jr., Clifford"),
+            ("Grattan, K. T., V", "Grattan, K. T. V", "Grattan, K. T. V"),
+        ):
+            with self.subTest(typed=typed):
+                item = work(people=[typed])
+                self.assertEqual(ris(item, "AU"), [ris_name])
+                self.assertEqual(bibtex(item, "author"), bibtex_name)
+
     def test_editors_are_not_authors(self):
         item = work(people=[("Jane Smith", "author"), ("Al Jones", "editor"), ("Bo Li", None)])
         self.assertEqual(ris(item, "AU"), ["Smith, Jane", "Li, Bo"])

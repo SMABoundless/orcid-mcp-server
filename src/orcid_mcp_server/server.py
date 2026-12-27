@@ -241,28 +241,85 @@ def _plain_text(value) -> str:
 
 # Words that mark a group. Whole words only: "Studyvin" is a person.
 _GROUP_WORDS = re.compile(
-    r"(?<!\w)(?:groups?|consorti(?:um|a)|collaborat(?:ions?|ives?)|investigators|network|committee|council"
+    r"(?<!\w)(?:groups?|grp|consorti(?:um|a)|collaborat(?:ions?|ives?|ors)|investigators|network|committee|council"
     r"|teams?|task ?force|working party|initiative|alliance|societ(?:y|ies)|association|foundation|federation"
     r"|organi[sz]ations?|commission|agency|ministry|department|division|institut(?:e|es|ion)?|universit(?:y|ies)"
     r"|hospitals?|cent(?:er|re|ers|res)|program(?:me)?|project|registry|library|libraries|research|declaration"
     r"|inc|ltd|llc|gmbh)(?!\w)|[&@]|\d{2}|\)$",
     re.IGNORECASE,
 )
-# "Declaration on Open Research": no person's name has these words in lower case
-_GROUP_LINK = re.compile(r"\s(?:of|on|for|the|and|in)\s")
-_SUFFIX = re.compile(r"(.+ .+?),? (Jr\.?|Sr\.?|2nd|3rd|4th|II|III|IV)")
-# Words that belong to a surname: "van Gogh", "de la Cruz". In capitals only those
-# that are not also given names ("Al", "Van")
+# "Declaration on Open Research": no person's name has these words in lower
+# case. "in" is left to the Dutch: "Jan in 't Veld" is a person.
+_GROUP_LINK = re.compile(
+    r"\s(?:of|on|for|the|and)\s|\sin\s(?!['’]t\s|de[nr]?\s|het\s)|^(?:[Oo]n [Bb]ehalf [Oo]f|[Ff]or [Tt]he)\s"
+)
+_SUFFIX_WORDS = r"Jr\.?|Sr\.?|2nd|3rd|4th|II|III|IV"
+_SUFFIX = re.compile(rf"(.+ .+?),? ({_SUFFIX_WORDS})")
+_SUFFIX_ONLY = re.compile(_SUFFIX_WORDS)
+# Words that belong with the family name that follows them: "van Gogh", "De La Cruz", "Al Rawahi"
 _PARTICLES = {
-    "van", "von", "der", "den", "de", "del", "della", "di", "da", "das", "do", "dos", "du", "la", "le",
-    "ter", "ten", "bin", "ibn", "al", "el", "y", "De", "Del", "Della", "Dos",
+    "van", "von", "der", "den", "de", "del", "della", "di", "da", "dos", "du", "la", "le",
+    "ter", "ten", "ibn", "al", "el", "st", "st.",
 }
+# Particles only in lower case. With a capital they are as often a name: "Dong Bin Lee", "Jong Do Seo".
+_LOWER_PARTICLES = {"bin", "do", "das"}
+# "Ortega y Gasset", "Costa e Silva", "Puig i Cadafalch": two family names joined
+_JOINS = {"y", "e", "i"}
+# In a Vietnamese name "Van" and "Le" are names, not particles: "Hung Van Nguyen"
+_VIETNAMESE = {
+    "nguyen", "tran", "le", "pham", "hoang", "huynh", "phan", "vu", "vo", "dang", "bui", "do", "ho", "ngo",
+    "duong", "ly", "dinh", "truong", "trinh", "doan", "luong", "dao", "cao", "lai", "lam", "mai", "thai",
+    "chu", "luu", "phung", "quach", "kieu", "trieu", "giang", "vuong", "chau", "thi",
+}
+# Family names of three letters that are often written in capitals: "Ilhak LEE"
+_CAPITAL_FAMILY = frozenset(
+    "AHN BAE BAI BAO CAI CAO CHA CHO CHU CUI DAI FAN GAO GUO HAN HOU HUH JIA JIN JOO KIM KOH LAI LAM LAU LEE LEI"
+    " LIM LIN LIU LUO MAO MIN MUN NAM NGO NOH PAN QIN QIU REN RYU SEO SHI SIN SON SUH SUN TAN TAO WAN WEI WON"
+    " XIE YAN YAO YEO YIM YIN YOO YUN ZHU ZOU".split()
+)
+
+
+def _fold(word: str) -> str:
+    """A word without its accents, in lower case."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", word) if not unicodedata.combining(c))
+    return plain.replace("đ", "d").replace("Đ", "D").lower()
+
+
+def _capitals(word: str, most: int) -> bool:
+    return word.isalpha() and word.isupper() and len(word) <= most
 
 
 def _is_initials(word: str) -> bool:
-    """"P", "PT" or "P.-T.", but not "FENNER"."""
-    letters = re.sub(r"[.\-]", "", word)
-    return letters.isalpha() and letters.isupper() and len(letters) <= 3
+    """"P", "P.T." or "P.-T." as the first word of a name."""
+    return _capitals(re.sub(r"[.\-]", "", word), 3)
+
+
+def _is_last_initials(word: str, name: str) -> bool:
+    """Initials as the last word: "P" in "Groth P", "LL" in "Haak LL", "KGS", "E.A.".
+
+    Not capitals that are a family name: three that make a common one
+    ("Ilhak LEE"), or the last word of a name all in capitals ("WEN-YU HU").
+    """
+    if "." in word:
+        return _is_initials(word)
+    letters = word.replace("-", "")
+    if _capitals(letters, 1):
+        return True
+    if name == name.upper():
+        return False
+    return _capitals(letters, 3) and letters not in _CAPITAL_FAMILY
+
+
+def _is_particle(words: list, index: int) -> bool:
+    """Whether the word at `index` is a particle of the family name after it."""
+    word = words[index]
+    if word in _LOWER_PARTICLES:
+        return True
+    if word.lower() not in _PARTICLES:
+        return False
+    if word == word.lower():
+        return True
+    return not any(_fold(other) in _VIETNAMESE for i, other in enumerate(words) if i != index)
 
 
 def _name_parts(name: str) -> tuple:
@@ -270,7 +327,9 @@ def _name_parts(name: str) -> tuple:
 
     ORCID keeps an author as one piece of text, in any order: "Laurel L. Haak",
     "Haak, Laurel L." and "Haak LL" all occur. The whole name of a group, or of
-    a person with a single name, is the family part.
+    a person with a single name, is the family part. Splitting a name is a
+    judgement: it is wrong for a family name of two words with nothing joining
+    them ("Federico García Lorca"), and for a group with no telltale word.
     """
     name = _plain_text(name)
     if _GROUP_WORDS.search(name) or _GROUP_LINK.search(name):
@@ -280,22 +339,32 @@ def _name_parts(name: str) -> tuple:
     if match:
         name, suffix = match.groups()
     if "," in name:
-        family, given, *rest = [part.strip() for part in name.split(",")]
-        if family and given:
-            return family, given, suffix or " ".join(r for r in rest if r)
-        return family or given, "", ""
+        family, *others = [part for part in (p.strip() for p in name.split(",")) if part] or [""]
+        # BibTeX's order: "Jack, Jr., Clifford"
+        if len(others) > 1 and _SUFFIX_ONLY.fullmatch(others[0]):
+            suffix = others.pop(0)
+        return family, " ".join(others), suffix
 
     words = name.split()
     if len(words) < 2:
         return name, "", ""
     # "Groth P" is family name first; in "J. K. LEE" the initials already came first
-    if _is_initials(words[-1]) and not _is_initials(words[0]):
-        return " ".join(words[:-1]), words[-1], suffix
-    # The family name is the last word and any particles before it. A judgement:
-    # it is wrong for a family name of two words ("García Lorca").
+    if _is_last_initials(words[-1], name) and not _is_initials(words[0]):
+        # "Hari Prasad H R": every initial at the end goes with the given names
+        first = len(words) - 1
+        while first > 1 and re.fullmatch(r"[^\W\d_]\.?", words[first - 1]) and words[first - 1][0].isupper():
+            first -= 1
+        return " ".join(words[:first]), " ".join(words[first:]), suffix
+    # The family name is the last word, with the particles before it and any
+    # family name joined to it
     at = len(words) - 1
-    while at > 1 and words[at - 1] in _PARTICLES:
-        at -= 1
+    while at > 1:
+        if _is_particle(words, at - 1):
+            at -= 1
+        elif at > 2 and words[at - 1] in _JOINS:
+            at -= 2
+        else:
+            break
     return " ".join(words[at:]), " ".join(words[:at]), suffix
 
 
