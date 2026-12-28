@@ -48,6 +48,19 @@ def bibtex(item, field):
     return found[1] if found else None
 
 
+def braces_pair_up(text):
+    """BibTeX's own count: every brace, whatever stands before it."""
+    depth = 0
+    for c in text:
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
 class NameTest(unittest.TestCase):
     def test_names_are_turned_family_name_first(self):
         # ORCID keeps names as typed; BibTeX reads the last word of "Groth P" as the family name
@@ -228,6 +241,25 @@ class ExportToolTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("500", await server.orcid_read_works("0000-0001-5109-3700"))
         self.assertIn("No works to export", await server.orcid_export_ris())
         self.assertIn("No works to export", await server.orcid_export_bibtex())
+
+
+class BraceTest(unittest.TestCase):
+    def test_a_brace_without_its_partner_cannot_break_the_file(self):
+        # BibTeX counts braces even after a backslash, so "\{" alone left the field open
+        for text, written in (
+            ("evidence {Ministry, 2004) shows", r"evidence \textbraceleft{}Ministry, 2004) shows"),
+            ("a } b", r"a \textbraceright{} b"),
+            ("a } b { c", r"a \textbraceright{} b \textbraceleft{} c"),
+            ("{a {b} c", r"\textbraceleft{}a \{b\} c"),
+            ("a {b} c", r"a \{b\} c"),
+        ):
+            self.assertEqual(server._bibtex_escape(text), written)
+        used = set()
+        works = [work(1, title="What the evidence {Ministry, 2004) shows"), work(2, title="The next one")]
+        text = "\n\n".join(server._work_to_bibtex(w, used) for w in works)
+        self.assertIn(r"title = {What the evidence \textbraceleft{}Ministry, 2004) shows},", text)
+        self.assertTrue(braces_pair_up(text), "every brace in the file has its partner")
+        self.assertEqual(text.count("\n@"), 1)
 
 
 if __name__ == "__main__":
