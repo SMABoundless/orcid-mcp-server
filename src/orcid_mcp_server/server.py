@@ -438,6 +438,19 @@ def _bibtex_escape(text: str) -> str:
     return "".join(_LONE_BRACES[c] if i in lone else _BIBTEX_ESCAPES.get(c, c) for i, c in enumerate(text))
 
 
+def _bibtex_verbatim(text: str) -> str:
+    """A DOI or an address for a BibTeX field.
+
+    LaTeX packages read these fields as they stand, so nothing in them is
+    escaped. BibTeX still counts their braces, though, and one with no partner
+    would leave the field open or close it early. Such a brace is written as
+    %7B or %7D, the way a web address writes a brace, so a link made from the
+    field still leads to the same place.
+    """
+    lone = _lone_braces(text)
+    return "".join(("%7B" if c == "{" else "%7D") if i in lone else c for i, c in enumerate(text))
+
+
 def _bibtex_name(name: str) -> str:
     """"Last, Suffix, First", the order BibTeX asks for.
 
@@ -477,6 +490,8 @@ def _bibtex_key(names: list, year: str, title: str, used: set) -> str:
     family = _ascii_letters(_name_parts(names[0])[0])[:40] if names else ""
     words = [_ascii_letters(w) for w in re.split(r"[\s\-‐–—/:]+", title)]
     word = next((w for w in words if w and w.lower() not in _KEY_STOP_WORDS), "")[:30]
+    # A key is letters and digits only: anything else in the year would break the entry
+    year = re.sub(r"[^0-9A-Za-z]", "", year or "")
     base = f"{family or 'orcid'}{year or 'nd'}{word[:1].upper()}{word[1:]}"
     key, n = base, 0
     while key.lower() in used:
@@ -579,9 +594,9 @@ def _work_to_bibtex(work_summary: dict, used_keys: set = None) -> str:
     if journal_name:
         lines.append(f"  journal = {{{_bibtex_escape(journal_name)}}},")
     if year:
-        lines.append(f"  year = {{{year}}},")
+        lines.append(f"  year = {{{_bibtex_escape(year)}}},")
     if doi:
-        lines.append(f"  doi = {{{doi}}},")
+        lines.append(f"  doi = {{{_bibtex_verbatim(doi)}}},")
     lines.append("}")
     return "\n".join(lines)
 
