@@ -262,5 +262,32 @@ class BraceTest(unittest.TestCase):
         self.assertEqual(text.count("\n@"), 1)
 
 
+    def test_a_doi_is_written_as_it_stands_except_a_brace_without_its_partner(self):
+        # LaTeX packages read these fields as they are, so "_", "%", "#" and "&" must not gain a backslash
+        for text, written in (
+            ("10.1007/978-3-030-12345-6_7", "10.1007/978-3-030-12345-6_7"),
+            ("https://example.org/a_b?x=1&y=50%25#top", "https://example.org/a_b?x=1&y=50%25#top"),
+            ("10.1000/a{b}c", "10.1000/a{b}c"),
+            # BibTeX counts the braces all the same; one with no partner is written the way a web address writes it
+            ("10.1000/a{b", "10.1000/a%7Bb"),
+            ("10.1000/a}b{c", "10.1000/a%7Db%7Bc"),
+        ):
+            self.assertEqual(server._bibtex_verbatim(text), written)
+        item = work(1)
+        item["external-ids"]["external-id"][0]["external-id-value"] = "10.1000/a{b_c"
+        used = set()
+        text = "\n\n".join(server._work_to_bibtex(w, used) for w in (item, work(2)))
+        self.assertIn("  doi = {10.1000/a%7Bb_c},", text)
+        self.assertIn("  doi = {10.5555/2},", text)
+        self.assertTrue(braces_pair_up(text), "every brace in the file has its partner")
+
+    def test_a_year_that_is_not_a_number_cannot_break_the_entry(self):
+        item = work(1)
+        item["publication-date"]["year"]["value"] = "2020 {x"
+        text = server._work_to_bibtex(item)
+        self.assertTrue(text.startswith("@article{orcid2020xSample,"), text.splitlines()[0])
+        self.assertIn(r"  year = {2020 \textbraceleft{}x},", text)
+        self.assertTrue(braces_pair_up(text))
+
 if __name__ == "__main__":
     unittest.main()
