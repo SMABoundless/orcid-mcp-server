@@ -133,7 +133,7 @@ async def _get_token() -> str:
         )
     except (httpx.HTTPError, ValueError, AttributeError) as e:
         # The token service being unreachable should not stop a read that needs no token
-        _warn(f"could not get an ORCID token ({e}). This request goes without credentials.")
+        _warn(f"could not get an ORCID token ({str(e) or type(e).__name__}). This request goes without credentials.")
     return ""
 
 
@@ -155,6 +155,15 @@ async def _get(url: str, params: dict = None) -> dict:
             resp = await client.get(url, headers=headers, params=params or {})
         resp.raise_for_status()
         return resp.json()
+
+
+def _failure(e: Exception) -> str:
+    """What to tell the user when a request failed for a reason other than an HTTP error status."""
+    if isinstance(e, httpx.TimeoutException):
+        # httpx gives a timeout no message of its own
+        return "Error: ORCID did not answer in time. Try again shortly."
+    # A dropped connection can come without a message too
+    return f"Error: {str(e) or type(e).__name__}"
 
 
 # ── Search queries ─────────────────────────────────────────────────────────
@@ -748,7 +757,7 @@ async def orcid_search(
     except httpx.HTTPStatusError as e:
         return f"ORCID API error: {e.response.status_code} — {e.response.text}"
     except Exception as e:
-        return f"Error: {str(e)}"
+        return _failure(e)
 
 
 @mcp.tool()
@@ -890,7 +899,7 @@ async def orcid_read_record(orcid_id: str) -> str:
     except httpx.HTTPStatusError as e:
         return f"ORCID API error: {e.response.status_code} — {e.response.text}"
     except Exception as e:
-        return f"Error: {str(e)}"
+        return _failure(e)
 
 
 @mcp.tool()
@@ -934,7 +943,7 @@ async def orcid_read_works(
     except httpx.HTTPStatusError as e:
         return f"ORCID API error: {e.response.status_code} — {e.response.text}"
     except Exception as e:
-        return f"Error: {str(e)}"
+        return _failure(e)
 
 
 @mcp.tool()
